@@ -15,6 +15,10 @@
 | 参照画像1〜3枚、`strength`なし | Edit | 通常のPlus画像条件付け |
 | 参照画像1枚、`0 < strength <= 1` | I2I | 共有部品で構築した`QwenImageImg2ImgPipeline` |
 
+## サンプルUI
+
+![Qwen-Image-Edit-2511 Omni ServerのサンプルUI](docs/images/ui-sample.png)
+
 詳しい原理、制約、実装上の落とし穴は
 [EditモデルをT2I/I2Iへ流用する技術](docs/edit2511-multirole-techniques.md)を参照してください。
 

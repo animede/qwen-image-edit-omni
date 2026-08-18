@@ -15,6 +15,10 @@ The repository provides three modes without loading a dedicated T2I transformer 
 | 1–3 images, no `strength` | Edit | Standard Plus image conditioning |
 | One image and `0 < strength <= 1` | I2I | `QwenImageImg2ImgPipeline` built from shared components |
 
+## Sample UI
+
+![Sample UI of Qwen-Image-Edit-2511 Omni Server](docs/images/ui-sample.png)
+
 See [Reusing an Edit model for T2I and I2I](docs/edit2511-multirole-techniques.en.md) for the
 architecture, implementation details, limitations, and failure modes.
 
