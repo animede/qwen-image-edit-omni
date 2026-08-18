@@ -79,6 +79,7 @@ QWENIMG_QUANT=gguf-q4_k_m PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 | 変数 | 既定 | 説明 |
 |---|---|---|
 | `QWENIMG_QUANT` | `none` | `none`(bf16)/ `gguf-q4_k_m` など(unsloth配布のGGUFサフィックス)/ `fp8-lightning`(bf16にLightning 4steps LoRAをfuseしてfp8圧縮) |
+| `QWENIMG_TE_QUANT` | `none` | `none`(bf16 text_encoder 約16GB)/ `nf4`(bnb 4bit 約5.5GB。transformer と独立に指定可) |
 | `QWENIMG_OFFLOAD` | `auto` | `none` / `group` / `group_lowvram` / `model_cpu` |
 | `QWENIMG_ATTN` | `default` | `native` / `flex` / `xformers` 等 |
 | `QWENIMG_COMPILE` | `0` | `1` で torch.compile |
@@ -90,6 +91,11 @@ QWENIMG_QUANT=gguf-q4_k_m PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
   通常品質側(30steps/cfg4.0)に自動フォールバックします。
 - **fp8-lightning** は bf16 transformer に Lightning 4steps LoRA を fuse してから fp8 化する方式で、
   常に 4steps 高速生成(cfg=1.0)になります(ピークVRAM 約19GB + text_encoder 等)。
+- **`QWENIMG_TE_QUANT=nf4`** で共有 text_encoder(bf16 約16GB)を bnb NF4 量子化(約5.5GB)にでき、
+  transformer の量子化(GGUF / fp8-lightning)と独立に併用できます。GGUF Q4_K_M と組み合わせると
+  常駐 VRAM 合計が約18GB(実測、transformer 約12GB + TE nf4 約5.5GB)まで下がります。
+  nf4 はロード時に bf16 で materialize してから量子化するため一時ピーク約13.8GB が乗る点に注意
+  (VRAM が少ないカードで transformer を先に載せている場合は OOM しうる)。
 
 ## API
 

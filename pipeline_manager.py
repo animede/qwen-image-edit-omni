@@ -15,6 +15,7 @@ vae / text_encoder / tokenizer / scheduler は Qwen/Qwen-Image 由来を共有�
 ランタイム構成(環境変数):
   QWENIMG_QUANT   : "none"(既定 bf16)/ "gguf-q4_k_m" 等(unsloth配布のGGUFサフィックス)/
                     "fp8-lightning"(bf16にLightning 4steps LoRAをfuseしてfp8_e4m3fnへ圧縮)
+  QWENIMG_TE_QUANT: "none"(既定 bf16 text_encoder 約16GB)/ "nf4"(bnb 4bit 約5.5GB)
   QWENIMG_OFFLOAD : "auto"(既定)/ "none" / "group" / "group_lowvram" / "model_cpu"
   QWENIMG_ATTN    : "default"(既定)/ "native" / "flex" / "xformers" 等
   QWENIMG_COMPILE : "0"(既定)/ "1"
@@ -111,6 +112,7 @@ ATTN_BACKEND_ENV = "QWENIMG_ATTN"
 COMPILE_ENV = "QWENIMG_COMPILE"
 DEVICE_ENV = "QWENIMG_DEVICE"
 QUANT_ENV = "QWENIMG_QUANT"
+TE_QUANT_ENV = "QWENIMG_TE_QUANT"  # 共有 text_encoder の量子化: "none"(既定 bf16 約16GB)/ "nf4"(bnb 4bit 約5.5GB)
 
 VRAM_FREE_THRESHOLD_GB = float(os.environ.get("QWENIMG_VRAM_FREE_THRESHOLD_GB", "65.0"))
 VRAM_LOW_THRESHOLD_GB = float(os.environ.get("QWENIMG_VRAM_LOW_THRESHOLD_GB", "28.0"))
@@ -146,11 +148,13 @@ class RuntimeConfig:
         self.compile = _env_bool(COMPILE_ENV, False)
         self.device = os.environ.get(DEVICE_ENV, "cuda")
         self.quant = os.environ.get(QUANT_ENV, "none").strip().lower()
+        self.te_quant = os.environ.get(TE_QUANT_ENV, "none").strip().lower()
 
     def __repr__(self):
         return (
             f"RuntimeConfig(offload={self.offload!r}, attention_backend={self.attention_backend!r}, "
-            f"compile={self.compile}, device={self.device!r}, quant={self.quant!r})"
+            f"compile={self.compile}, device={self.device!r}, quant={self.quant!r}, "
+            f"te_quant={self.te_quant!r})"
         )
 
 
@@ -431,6 +435,7 @@ _shared = {
     "tokenizer": None,
     "loaded": False,
     "load_time_s": None,
+    "te_quant_effective": None,  # 実際に使われたTE量子化方式: None(bf16)/ "nf4"
 }
 
 _edit_group = {
@@ -473,6 +478,32 @@ def _get_offload_mode(small_transformer_active: bool = False) -> str:
     return _offload_mode
 
 
+def _load_text_encoder_nf4():
+    """共有 text_encoder を bnb NF4 量子化で直接 GPU へロードする(QWENIMG_TE_QUANT=nf4)。
+
+    常駐 約5.5GB。ただしロード中は bf16 で materialize してから量子化するため一時ピーク
+    約13.8GB が乗る(24GB級カードで transformer を先にGPUに載せているとOOMしうる点に注意)。
+    device_map={"":0} で直接 GPU 常駐するため、以降 .to() は呼ばないこと(bnb 量子化モデルは移動不可)。
+    """
+    from transformers import BitsAndBytesConfig
+
+    qc = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_compute_dtype=torch.bfloat16,
+    )
+    text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+        BASE_REPO, subfolder="text_encoder", quantization_config=qc, dtype=torch.bfloat16, device_map={"": 0}
+    )
+    if torch.cuda.is_available():
+        print(
+            f"[pipeline_manager] text_encoder bnb nf4 loaded "
+            f"(QWENIMG_TE_QUANT=nf4, VRAM={torch.cuda.memory_allocated()/1024**3:.2f}GB)"
+        )
+    return text_encoder
+
+
 def _load_shared_components_locked(small_transformer_active: bool = False):
     """vae / text_encoder / tokenizer を1回だけロードする(呼び出し側でロック保持前提)。"""
     if _shared["loaded"]:
@@ -482,13 +513,32 @@ def _load_shared_components_locked(small_transformer_active: bool = False):
 
     print(f"[pipeline_manager] loading shared components (vae/text_encoder/tokenizer) from {BASE_REPO}")
     vae = AutoencoderKLQwenImage.from_pretrained(BASE_REPO, subfolder="vae", torch_dtype=torch.bfloat16)
-    text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-        BASE_REPO, subfolder="text_encoder", torch_dtype=torch.bfloat16
-    )
+
+    # text_encoder のロード方式は QWENIMG_TE_QUANT で分岐する。nf4 は
+    # from_pretrained(quantization_config=...) でロード時に直接量子化して GPU 常駐させる
+    # (常駐 約5.5GB、ただしロード中は bf16 で materialize してから量子化するため一時ピーク
+    # 約13.8GB が乗る)。bf16(none)は従来どおり CPU にロードして configure_shared_offload() で配置する。
+    te_quant = _get_runtime_config().te_quant
+    text_encoder_is_nf4 = te_quant == "nf4"
+    if text_encoder_is_nf4:
+        text_encoder = _load_text_encoder_nf4()
+    else:
+        if te_quant not in ("", "none", "off", "bf16"):
+            print(
+                f"[pipeline_manager] warning: {TE_QUANT_ENV}={te_quant!r} は未対応です"
+                f"(対応値: none / nf4)。bf16 のままロードします"
+            )
+        text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            BASE_REPO, subfolder="text_encoder", torch_dtype=torch.bfloat16
+        )
     tokenizer = Qwen2Tokenizer.from_pretrained(BASE_REPO, subfolder="tokenizer")
 
     if offload_mode == "model_cpu":
         pass  # パイプライン単位の enable_model_cpu_offload() に任せる
+    elif text_encoder_is_nf4:
+        # nf4 は device_map={"":0} で既にGPU常駐済み。vae のみ配置する
+        # (bnb 量子化モデルへの .to() は避ける)。
+        vae.to("cuda")
     else:
         configure_shared_offload(vae, text_encoder, offload_mode)
 
@@ -497,6 +547,7 @@ def _load_shared_components_locked(small_transformer_active: bool = False):
     _shared["tokenizer"] = tokenizer
     _shared["loaded"] = True
     _shared["load_time_s"] = time.time() - t0
+    _shared["te_quant_effective"] = "nf4" if text_encoder_is_nf4 else None
     print(f"[pipeline_manager] shared components loaded in {_shared['load_time_s']:.1f}s")
 
 
@@ -830,6 +881,7 @@ def get_status() -> dict:
         "vram": vram,
         "shared_loaded": _shared["loaded"],
         "shared_load_time_s": _shared["load_time_s"],
+        "te_quant_effective": _shared["te_quant_effective"],
         "edit_loaded": _edit_group["loaded"],
         "edit_load_time_s": _edit_group["load_time_s"],
         "edit_transformer_fallback": _edit_group["fallback"],
