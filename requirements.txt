@@ -1,0 +1,9 @@
+# このリポジトリは comfy-env(/home/animede/comfy-env)のパッケージを venv の
+# --system-site-packages + venv/lib/python3.12/site-packages/comfy_env.pth で継承します。
+# torch / diffusers / transformers / accelerate / peft / safetensors / huggingface_hub は
+# comfy-env のものを使うため、ここには基本的に記載しません(下記は comfy-env に無い分のみ)。
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+Pillow
