@@ -21,6 +21,7 @@ vae / text_encoder / tokenizer / scheduler は Qwen/Qwen-Image 由来を共有�
   QWENIMG_COMPILE : "0"(既定)/ "1"
   QWENIMG_DEVICE  : "cuda"(既定)
 """
+import math
 import os
 import threading
 import time
@@ -646,6 +647,10 @@ def _load_edit_group_locked():
         path = _resolve_model_path(local_path, EDIT_GGUF_HF_REPO, filename)
         print(f"[pipeline_manager] loading Edit transformer as GGUF({quant}) from {path}")
         transformer = _load_transformer_gguf(path, EDIT_GGUF_CONFIG_REPO)
+        # diffusers-server の現行2511実装と同じく、GGUFLinearへは pipeline-level
+        # load_lora_weights() ではなく transformer-level API で適用する。
+        # GPUへ移動する前のCPU上で行うこと。
+        _apply_gguf_edit_lora(transformer)
         # GGUFは小さいためCPU RAM常駐を避け、常にフルGPU常駐にする(group系オフロードは使わない)。
         transformer.to("cuda")
         transformer_offload_mode = "none"
@@ -723,8 +728,15 @@ def _load_edit_group_locked():
         # Lightning LoRAはすでに重みにfuse済み。追加のLoRAロードは不要で常に適用状態(無効化不可)。
         _edit_group["lora_available"] = True
         _edit_group["lightning_merged"] = True
+    elif quant:
+        # GGUF LoRA は transformer-level でロード・初期無効化済み。
+        if _edit_group.get("lora_available"):
+            try:
+                edit_pipe.disable_lora()
+            except Exception as e:  # noqa: BLE001
+                print(f"[pipeline_manager] warning: GGUF Edit LoRA の初期無効化に失敗しました: {e}")
     else:
-        _apply_edit_loras(edit_pipe, gguf_quantized=bool(quant))
+        _apply_edit_loras(edit_pipe, gguf_quantized=False)
 
     _edit_group["transformer"] = transformer
     _edit_group["edit_pipe"] = edit_pipe
@@ -741,12 +753,10 @@ def _load_edit_group_locked():
 
 
 def _apply_edit_loras(pipe, gguf_quantized: bool = False) -> None:
-    """Edit 用 Lightning 4steps LoRA をロードし、既定は無効化しておく。
+    """非GGUF Edit用Lightning LoRAをpipeline-level APIでロードする。
 
-    GGUF量子化 transformer(GGUFLinear層)には現行の diffusers/peft では LoRAを適用できない
-    (PEFTのターゲットモジュール検出がGGUFLinearを認識せず失敗する)。失敗時はエラーにせず
-    警告ログを出し、lora_available=False としてフォールバックする(set_edit_lightning() が
-    これを見て無効化し、app.py 側で steps/cfg を通常品質側にフォールバックさせる)。
+    GGUFは `_apply_gguf_edit_lora()` のtransformer-level経路を使う。引数は旧呼び出しとの
+    互換性のため残している。
     """
     try:
         path = _resolve_model_path(EDIT_LORA_LIGHTNING_PATH, EDIT_LORA_LIGHTNING_HF_REPO, EDIT_LORA_LIGHTNING_HF_FILE)
@@ -766,8 +776,40 @@ def _apply_edit_loras(pipe, gguf_quantized: bool = False) -> None:
             print(f"[pipeline_manager] warning: Edit Lightning LoRA のロードに失敗しました: {e}")
 
 
+def _apply_gguf_edit_lora(transformer) -> None:
+    """GGUF Edit transformerへLightning LoRAをCPU上で直接適用する。
+
+    diffusers-serverの現行2511実装と同じ経路。pipeline-level APIはGGUFLinearの
+    ターゲット検出に失敗するが、transformer-level load_lora_adapter()は対応する。
+    """
+    try:
+        path = _resolve_model_path(
+            EDIT_LORA_LIGHTNING_PATH,
+            EDIT_LORA_LIGHTNING_HF_REPO,
+            EDIT_LORA_LIGHTNING_HF_FILE,
+        )
+        raw_sd = {}
+        with safe_open(path, framework="pt", device="cpu") as f:
+            for key in f.keys():
+                raw_sd[key] = f.get_tensor(key)
+        converted_sd = _convert_non_diffusers_qwen_lora_to_diffusers(raw_sd)
+        transformer.load_lora_adapter(converted_sd, adapter_name="lightning", prefix="transformer")
+        transformer.disable_lora()
+        _edit_group["lora_available"] = True
+        _edit_group["lora_unavailable_reason"] = None
+        print("[pipeline_manager] GGUF Edit transformer: Lightning LoRA applied (transformer-level adapter)")
+    except Exception as e:  # noqa: BLE001
+        _edit_group["lora_available"] = False
+        _edit_group["lora_unavailable_reason"] = f"{type(e).__name__}: {e}"[:300]
+        print(
+            "[pipeline_manager] warning: GGUF Edit transformer への Lightning LoRA適用に失敗しました。"
+            "LoRAなしにフォールバックします(steps/cfgを通常品質側に自動調整): "
+            f"{type(e).__name__}: {e}"
+        )
+
+
 def set_edit_lightning(pipe, enabled: bool) -> bool:
-    """LoRA未ロード/非対応(GGUF量子化等)の場合は常に False を返す(要求されても無効のまま)。
+    """LoRA未ロード/適用失敗の場合は常に False を返す(要求されても無効のまま)。
     fp8-lightning(重みにfuse済み)の場合は常に True を返す(無効化不可)。
     """
     if _edit_group.get("lightning_merged"):
@@ -776,6 +818,9 @@ def set_edit_lightning(pipe, enabled: bool) -> bool:
         return False
     try:
         if enabled:
+            # disable_lora() が立てるPEFTの無効化フラグは set_adapters() だけでは
+            # 解除されない。先に明示的に有効化しないとLightningがno-opになる。
+            pipe.enable_lora()
             pipe.set_adapters(["lightning"], adapter_weights=[1.0])
         else:
             pipe.disable_lora()
@@ -789,7 +834,15 @@ def set_scheduler_shift(scheduler, shift) -> None:
     """scheduler の shift(dynamic shifting用)を上書きする。None なら何もしない。"""
     if shift is None:
         return
-    scheduler.config["shift"] = float(shift)
+    shift = float(shift)
+    if scheduler.config.get("use_dynamic_shifting", False):
+        # dynamic shiftingでは config["shift"] は使われず、解像度から算出したmuが
+        # 使用される。base/maxを同値にして実効shiftを一定値へ固定する。
+        log_shift = math.log(shift)
+        scheduler.config["base_shift"] = log_shift
+        scheduler.config["max_shift"] = log_shift
+    else:
+        scheduler.config["shift"] = shift
 
 
 # ============================================================================

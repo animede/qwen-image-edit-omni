@@ -4,60 +4,71 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Qwen-Image-Edit-2511 統合UI(Edit/T2I/I2I)</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=20260818-4">
 </head>
 <body>
 <header class="app-header">
-  <h1>Qwen-Image-Edit-2511 統合UI</h1>
-  <p class="subtitle">1つの Edit モデルで Edit / T2I / I2I を生成します(参照画像の枚数と strength で自動判定)</p>
+  <div class="header-copy">
+    <h1>Qwen-Image-Edit-2511 <span data-i18n="appTitleSuffix">統合UI</span></h1>
+    <p class="subtitle" data-i18n="appSubtitle">1つの Edit モデルで Edit / T2I / I2I を生成します(参照画像の枚数と strength で自動判定)</p>
+  </div>
+  <button id="lang-toggle" class="tiny-btn secondary" type="button">English</button>
 </header>
 
 <div id="status-bar" class="status-bar">
-  <span id="status-text">ステータス取得中...</span>
-  <button id="status-refresh-btn" class="tiny-btn">更新</button>
+  <span id="status-text" data-i18n="statusLoading">ステータス取得中...</span>
+  <button id="status-refresh-btn" class="tiny-btn" data-i18n="refresh">更新</button>
   <span class="status-spacer"></span>
-  <label class="unload-label">解放:</label>
+  <label class="unload-label" data-i18n="unloadLabel">解放:</label>
   <button id="unload-edit-btn" class="tiny-btn secondary">Edit</button>
-  <button id="unload-all-btn" class="tiny-btn secondary">全て</button>
+  <button id="unload-all-btn" class="tiny-btn secondary" data-i18n="all">全て</button>
 </div>
 
 <main class="container">
   <section class="panel">
-    <h2>生成</h2>
-    <p class="subtitle">
-      参照画像 <b>0枚</b> = テキストのみ T2I / <b>1〜3枚</b> = Edit / <b>1枚 + strength 指定</b> = I2I
-    </p>
-    <form id="edit-form" class="gen-form">
-      <label>参照画像(最大3枚。複数選択可。<b>0枚ならテキストのみT2I</b>)
-        <input type="file" name="images" accept="image/*" multiple>
-      </label>
-      <label>プロンプト
-        <textarea name="prompt" rows="3" required placeholder="生成/編集内容を指示してください"></textarea>
-      </label>
-      <label>ネガティブプロンプト
-        <textarea name="negative_prompt" rows="2"></textarea>
-      </label>
-      <div class="form-grid">
-        <label>steps <input type="number" name="steps" value="4" min="1" max="50"></label>
-        <label>cfg(true_cfg_scale) <input type="number" name="cfg" value="1.0" step="0.1" min="0" max="20"></label>
-        <label>seed(-1でランダム) <input type="number" name="seed" value="-1" step="1"></label>
-        <label>shift(空欄で既定値) <input type="number" name="shift" step="0.1" placeholder="auto"></label>
-        <label>strength(空欄=通常Edit / 指定=I2I。画像1枚必須) <input type="number" name="strength" step="0.05" min="0" max="1" placeholder="off"></label>
-        <label>width(T2I用。空欄で1024) <input type="number" name="width" step="16" min="256" placeholder="auto"></label>
-        <label>height(T2I用。空欄で1024) <input type="number" name="height" step="16" min="256" placeholder="auto"></label>
+    <h2 data-i18n="generate">生成</h2>
+    <p class="subtitle" data-i18n="modeGuide">参照画像 0枚 = テキストのみ T2I / 1〜3枚 = Edit / 1枚 + strength 指定 = I2I</p>
+    <div class="gen-layout">
+      <div class="gen-col-left">
+        <form id="edit-form" class="gen-form">
+          <label><span data-i18n="referenceImages">参照画像(最大3枚。複数選択可。0枚ならテキストのみT2I)</span>
+            <input type="file" name="images" accept="image/*" multiple>
+          </label>
+          <label><span data-i18n="prompt">プロンプト</span>
+            <textarea name="prompt" rows="3" required placeholder="生成/編集内容を指示してください" data-i18n-placeholder="promptPlaceholder"></textarea>
+          </label>
+          <label><span data-i18n="negativePrompt">ネガティブプロンプト</span>
+            <textarea name="negative_prompt" rows="2"></textarea>
+          </label>
+          <p class="form-hint" data-i18n="negativeHint">Lightning使用時(cfg=1.0)はネガティブプロンプトは効きません。</p>
+          <div class="form-grid">
+            <label>steps <input type="number" name="steps" value="4" min="1" max="50"></label>
+            <label>cfg(true_cfg_scale) <input type="number" name="cfg" value="1.0" step="0.1" min="0" max="20"></label>
+            <label><span data-i18n="seedLabel">seed(-1でランダム)</span> <input type="number" name="seed" value="-1" step="1"></label>
+            <label><span data-i18n="shiftLabel">shift(空欄で既定値)</span> <input type="number" name="shift" step="0.1" placeholder="auto"></label>
+            <label><span data-i18n="strengthLabel">strength(空欄=通常Edit / 指定=I2I。画像1枚必須)</span> <input type="number" name="strength" step="0.05" min="0" max="1" placeholder="off"></label>
+            <label><span data-i18n="widthLabel">width(空欄で自動推定)</span> <input type="number" name="width" step="16" min="256" placeholder="auto"></label>
+            <label><span data-i18n="heightLabel">height(空欄で自動推定)</span> <input type="number" name="height" step="16" min="256" placeholder="auto"></label>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" name="lightning" checked>
+            <span data-i18n="lightningLabel">Lightning 4steps LoRA を使う(既定ON。steps=4, true_cfg_scale=1.0, shift=3.0)</span>
+          </label>
+          <button type="submit" class="primary-btn" data-i18n="generateButton">生成</button>
+        </form>
+        <p class="form-error hidden" id="edit-error"></p>
       </div>
-      <label class="checkbox-row">
-        <input type="checkbox" name="lightning" checked>
-        Lightning 4steps LoRA を使う(既定ON。steps=4, true_cfg_scale=1.0, shift=3.0)
-      </label>
-      <button type="submit" class="primary-btn">生成</button>
-    </form>
-    <p class="form-error hidden" id="edit-error"></p>
+      <div class="gen-col-right">
+        <div class="result-panel" id="edit-result-panel">
+          <p class="result-placeholder" data-i18n="resultPlaceholder">生成結果はここに表示されます</p>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section class="panel">
     <div class="gallery-header">
-      <h2>生成結果</h2>
+      <h2 data-i18n="history">生成結果</h2>
       <span id="gallery-count" class="gallery-count">0 件</span>
     </div>
     <div id="gallery-grid" class="gallery-grid"></div>
@@ -68,6 +79,6 @@
   <img id="lightbox-img" src="" alt="preview">
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=20260818-4"></script>
 </body>
 </html>

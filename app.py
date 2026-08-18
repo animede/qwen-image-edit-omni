@@ -146,7 +146,7 @@ async def generate_edit(
             cfg_eff = pm.LIGHTNING_TRUE_CFG_SCALE
             shift_eff = shift if shift is not None else pm.LIGHTNING_SHIFT
         elif lightning_unavailable:
-            # LoRAが未ロード/非対応(GGUF量子化等)。lightning向けの少stepsのままだと
+            # LoRAが未ロードまたは適用失敗。lightning向けの少stepsのままだと
             # 品質が大きく落ちるため、通常品質側のパラメータにフォールバックする。
             if steps_eff <= 8:
                 steps_eff = 30
@@ -170,6 +170,8 @@ async def generate_edit(
                 strength=strength,
                 num_inference_steps=steps_eff,
                 true_cfg_scale=cfg_eff,
+                width=out_w,
+                height=out_h,
                 generator=generator,
             )
         elif text_only:
@@ -227,7 +229,8 @@ async def generate_edit(
             "quant": pm._edit_group["quant"],
             "lightning_requested": lightning,
             "lightning_unavailable_reason": (
-                "GGUF量子化中はLoRA非対応のためフォールバックしました(steps/cfgを通常品質側に自動調整)"
+                pm._edit_group.get("lora_unavailable_reason")
+                or "Lightning LoRAを利用できないためフォールバックしました(steps/cfgを通常品質側に自動調整)"
                 if lightning_unavailable else None
             ),
         }
