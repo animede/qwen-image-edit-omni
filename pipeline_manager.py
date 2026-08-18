@@ -631,6 +631,15 @@ def _load_edit_group_locked():
     load_device = _t2i_load_device(offload_mode)
 
     fallback_used = False
+    # nf4 TE の一時ピーク回避(24GB級カード対応、単一GPUに全ウェイト常駐させるため): bnb nf4 は
+    # bf16 で materialize してから量子化するため一時ピーク約13.8GBが発生する。GGUF/fp8-lightning の
+    # transformer を先にGPUへ載せているとこのピークが上乗せされ24GB級カードでOOMするため、nf4 の
+    # ときだけ共有コンポーネント(nf4 TE)を transformer より先にロードする(量子化後の常駐は約5.5GB
+    # なので、後から GGUF transformer 約12GB を載せても合計約18GBで24GBに収まる)。
+    if small_transformer and _get_runtime_config().te_quant == "nf4" and not _shared["loaded"]:
+        print("[pipeline_manager] nf4 TE: 共有text_encoderをtransformerより先にロードします(一時ピーク回避)")
+        _load_shared_components_locked(small_transformer_active=small_transformer)
+
     if quant:
         filename = EDIT_GGUF_FILENAME_TEMPLATE.format(suffix=quant)
         local_path = os.path.join(COMFYUI_MODELS_DIR, "diffusion_models", filename)

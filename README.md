@@ -93,9 +93,12 @@ QWENIMG_QUANT=gguf-q4_k_m PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
   常に 4steps 高速生成(cfg=1.0)になります(ピークVRAM 約19GB + text_encoder 等)。
 - **`QWENIMG_TE_QUANT=nf4`** で共有 text_encoder(bf16 約16GB)を bnb NF4 量子化(約5.5GB)にでき、
   transformer の量子化(GGUF / fp8-lightning)と独立に併用できます。GGUF Q4_K_M と組み合わせると
-  常駐 VRAM 合計が約18GB(実測、transformer 約12GB + TE nf4 約5.5GB)まで下がります。
-  nf4 はロード時に bf16 で materialize してから量子化するため一時ピーク約13.8GB が乗る点に注意
-  (VRAM が少ないカードで transformer を先に載せている場合は OOM しうる)。
+  常駐 VRAM 合計が約18GB(実測 18.85GB、transformer 約12GB + TE nf4 約5.5GB)まで下がり、
+  **単一の 24GB GPU に全ウェイトを常駐**させて Edit / T2I / I2I を動かせます(VAE decode の
+  一時ピーク約5GBを足しても24GBに収まる)。
+  nf4 はロード時に bf16 で materialize してから量子化するため一時ピーク約13.8GB が乗りますが、
+  `QWENIMG_TE_QUANT=nf4` かつ GGUF/fp8-lightning のときは **text_encoder を transformer より
+  先にロード**して(自動)、この一時ピークが transformer に上乗せされて 24GB でOOMするのを防いでいます。
 
 ## API
 
